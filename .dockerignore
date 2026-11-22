@@ -10,6 +10,7 @@
 *.md
 *.js
 *.sh
+tester-env*
 .*.yml
 *.yml
 data/*

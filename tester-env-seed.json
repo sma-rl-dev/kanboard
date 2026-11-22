@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "app": "kanboard",
+  "requirements": {
+    "project-board-counts": {
+      "status": "present",
+      "evidence": "Seed creates projects 'Mobile App Launch' (MAL) and 'Platform Migration' (PLT), each with the four default columns Backlog/Ready/Work in progress/Done. Open tasks: MAL 12 (Backlog 3, Ready 3, Work in progress 3, Done 3) and PLT 8 (Backlog 3, Ready 2, Work in progress 2, Done 1). Because both projects have a second swimlane, the board renders per-swimlane counts: MAL 'Default swimlane (7)' / 'Customer-facing (5)', PLT 'Default swimlane (5)' / 'Data services (3)'."
+    },
+    "team-roles": {
+      "status": "present",
+      "evidence": "4 users: admin (app-admin, admin/admin), olivia = Olivia Brown (app-manager), marcus = Marcus Chen (app-user), priya = Priya Patel (app-user), all with password 'kanboard'. Project roles: MAL admin+olivia project-manager, marcus project-member, priya project-viewer; PLT admin+marcus project-manager, priya+olivia project-member."
+    },
+    "task-metadata": {
+      "status": "present",
+      "evidence": "22 tasks (20 open + 2 closed) with fixed assignees, categories, priorities 0-3, colors, scores, due dates (overdue examples 2026-11-12 and 2026-11-15, future dates in 2026-12 and 2027-01) and time estimates on 6 tasks. Closed tasks: 'Upgrade crash reporting SDK' and 'Fix typo in welcome email' (still visible in closed-task views, absent from board counts)."
+    },
+    "task-relations": {
+      "status": "present",
+      "evidence": "'Redesign onboarding flow' has 3 subtasks (Todo/In progress/Done) and one attachment onboarding-checklist.txt; 'Migrate image uploader to new API' and 'Dual-write invoices to new schema' have 2 subtasks each; 8 comments across 5 tasks written by olivia/marcus/priya."
+    },
+    "project-organization": {
+      "status": "present",
+      "evidence": "MAL categories Bug/Feature/Tech debt, swimlane Customer-facing, tags regression/ios/android; PLT categories Discovery/Implementation/Documentation, swimlane Data services, tags postgres/billing."
+    },
+    "deterministic-state": {
+      "status": "present",
+      "evidence": "Task/comment/activity dates, project last_modified, date_due, attachment row date and object path, webhook_token/api_token and the bcrypt password hashes are pinned by a PDO pass after the JSON-RPC seed; two reset + deploy + seed cycles produced byte-identical canonical row dumps (sha256 0d8be98da49d23bdfccaba1fe5a716c680ea4ee487f34d9c4d3192e254cce939 over all app table rows), and ./tester-env verify asserts the pinned values."
+    }
+  }
+}

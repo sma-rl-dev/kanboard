@@ -1,0 +1,31 @@
+# Tester-env overlay for Kanboard. Upstream's docker-compose.sqlite.yml pulls
+# the prebuilt kanboard/kanboard:latest image and pins name/container_name plus
+# host ports 80/443, so it cannot run in parallel; this overlay builds from the
+# checked-out source instead. Run it through ./tester-env, which supplies the
+# RUN_ID-scoped project/volumes, the content-addressed image and the host port.
+services:
+  app:
+    image: ${TESTER_ENV_IMAGE:-tester-env-kanboard:dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${KANBOARD_VERSION:-v1.2.58}
+    restart: unless-stopped
+    environment:
+      PLUGIN_INSTALLER: 'false'
+      TZ: UTC
+    ports:
+      - '${APP_PORT:-18115}:80'
+    volumes:
+      - kanboard-data:/var/www/app/data
+      - kanboard-plugins:/var/www/app/plugins
+      - kanboard-certs:/etc/nginx/ssl
+
+volumes:
+  kanboard-data:
+    name: ${DATA_VOLUME:-kanboard-data}
+  kanboard-plugins:
+    name: ${PLUGINS_VOLUME:-kanboard-plugins}
+  kanboard-certs:
+    name: ${CERTS_VOLUME:-kanboard-certs}

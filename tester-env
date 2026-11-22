@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Kanboard - Tester Environment CLI (fork root, next to docker-compose.tester-env.yml).
+# See docs/APP_CLI_PATTERN.md in the corpus.
+# Commands: deploy, seed, verify, reset, stop, status, logs, help
+set -euo pipefail
+
+RUN_ID="default"
+PORT="${PORT:-18115}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Upstream Dockerfile takes ARG VERSION and writes it to app/version.txt.
+KANBOARD_VERSION="${KANBOARD_VERSION:-v1.2.58}"
+APP_USER="${APP_USER:-admin}"
+APP_PASSWORD="${APP_PASSWORD:-admin}"
+
+refresh_names() {
+    local suffix=""
+    [[ "${RUN_ID}" == "default" ]] || suffix="-${RUN_ID}"
+    COMPOSE_PROJECT="tester-env-kanboard${suffix}"
+    # IMAGE_TAG set by scripts/rl-env to a content-addressed tag so identical
+    # (baseline, patch-set) combos share an image. Manual invocations get :dev.
+    IMAGE_NAME="${IMAGE_TAG:-tester-env-kanboard:dev}"
+    APP_CONTAINER="${COMPOSE_PROJECT}-app-1"
+    export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT}"
+    export TESTER_ENV_IMAGE="${IMAGE_NAME}"
+    export APP_PORT="${PORT}"
+    export KANBOARD_VERSION
+    export DATA_VOLUME="kanboard-data${suffix}"
+    export PLUGINS_VOLUME="kanboard-plugins${suffix}"
+    export CERTS_VOLUME="kanboard-certs${suffix}"
+}
+
+compose() {
+    docker compose -p "${COMPOSE_PROJECT}" -f "${SCRIPT_DIR}/docker-compose.tester-env.yml" "$@"
+}
+
+# The image healthcheck hits /healthcheck.php, which runs the SQLite schema
+# creation on the first request, so a 200 also proves the data volume is usable.
+wait_http() {
+    echo "==> Waiting for /healthcheck.php (SQLite schema create on first boot; up to 180s)..."
+    for _ in $(seq 1 60); do
+        if curl -fsS "http://127.0.0.1:${PORT}/healthcheck.php" >/dev/null 2>&1; then
+            echo "==> App is up at http://localhost:${PORT}"
+            return 0
+        fi
+        sleep 3
+    done
+    echo "==> Timed out waiting for /healthcheck.php" >&2
+    compose logs --tail=120 app || true
+    return 1
+}
+
+cmd_deploy() {
+    refresh_names
+    echo "==> Deploying Kanboard ${KANBOARD_VERSION} (image=${IMAGE_NAME}, project=${COMPOSE_PROJECT}, port=${PORT})..."
+    echo "==> Building image from the checked-out source with the unchanged upstream Dockerfile..."
+    docker build --build-arg VERSION="${KANBOARD_VERSION}" -t "${IMAGE_NAME}" "${SCRIPT_DIR}"
+    compose up -d --no-build
+    wait_http
+    echo "==> Deployment complete. App running at http://localhost:${PORT}"
+    echo "==> Credentials: ${APP_USER} / ${APP_PASSWORD}"
+}
+
+# Fixture: tester-env-seed.php is piped into the running container, so the seed
+# always runs the current file (not a copy baked into the image) and talks to the
+# app through its own /jsonrpc.php procedures.
+require_running() {
+    docker ps --filter "name=^${APP_CONTAINER}$" --format '{{.Names}}' | grep -q . || {
+        echo "==> App container ${APP_CONTAINER} is not running; run './tester-env deploy' first." >&2
+        return 1
+    }
+}
+
+cmd_seed() {
+    refresh_names
+    require_running
+    echo "==> Seeding the deterministic Kanboard fixture (2 projects, 4 users, 22 tasks)..."
+    compose exec -T -e KANBOARD_SEED_MODE=seed app php < "${SCRIPT_DIR}/tester-env-seed.php"
+    echo "==> Seed complete."
+}
+
+cmd_verify() {
+    refresh_names
+    echo "==> Verifying /healthcheck.php returns 200 with an OK database connection..."
+    local health
+    health="$(curl -fsS "http://127.0.0.1:${PORT}/healthcheck.php")"
+    echo "    ${health}"
+    grep -q '"status":200' <<<"${health}" || {
+        echo "==> /healthcheck.php did not report status 200" >&2
+        return 1
+    }
+
+    echo "==> Verifying ${APP_USER}/${APP_PASSWORD} login through /jsonrpc.php (getVersion)..."
+    local version
+    version="$(curl -fsS -u "${APP_USER}:${APP_PASSWORD}" \
+        -H 'Content-Type: application/json' \
+        -d '{"jsonrpc":"2.0","method":"getVersion","id":1}' \
+        "http://127.0.0.1:${PORT}/jsonrpc.php")"
+    echo "    ${version}"
+    grep -q '"result"' <<<"${version}" || {
+        echo "==> JSON-RPC authentication failed for ${APP_USER}" >&2
+        return 1
+    }
+
+    echo "==> Verifying the login page is served..."
+    local code
+    code="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/?controller=AuthController&action=login")"
+    [[ "${code}" == "200" ]] || {
+        echo "==> Login page returned HTTP ${code}" >&2
+        return 1
+    }
+
+    echo "==> Verifying the seeded fixture counts and names..."
+    require_running
+    compose exec -T -e KANBOARD_SEED_MODE=verify app php < "${SCRIPT_DIR}/tester-env-seed.php"
+    echo "==> Verification complete."
+}
+
+cmd_reset() {
+    refresh_names
+    echo "==> Resetting environment (containers + data/plugins/certs volumes, image kept)..."
+    compose down -v --remove-orphans 2>/dev/null || true
+    # Named volumes carry explicit RUN_ID-scoped names; remove them if compose left them.
+    docker volume rm "${DATA_VOLUME}" "${PLUGINS_VOLUME}" "${CERTS_VOLUME}" 2>/dev/null || true
+    echo "==> Reset complete. Run 'deploy' to start fresh."
+}
+
+cmd_stop() {
+    refresh_names
+    echo "==> Stopping containers (data volumes preserved)..."
+    compose down 2>/dev/null || true
+    echo "==> Stopped."
+}
+
+cmd_logs() {
+    refresh_names
+    compose logs -f app 2>/dev/null || echo "App container not running."
+}
+
+cmd_status() {
+    refresh_names
+    if docker ps --filter "name=^${APP_CONTAINER}$" --format '{{.Names}}' | grep -q .; then
+        echo "Status: RUNNING"
+        echo "URL: http://localhost:${PORT}"
+        echo "Project: ${COMPOSE_PROJECT}"
+        curl -fsS "http://127.0.0.1:${PORT}/healthcheck.php" 2>/dev/null || echo "(/healthcheck.php not ready)"
+        echo ""
+    else
+        echo "Status: NOT RUNNING"
+        echo "Project: ${COMPOSE_PROJECT}"
+    fi
+}
+
+cmd_help() {
+    cat <<EOF
+Kanboard - Tester Environment CLI
+
+Usage: ./tester-env <command> [--run-id <id>] [--port <port>]
+
+Commands:
+  deploy    Build the checked-out source with the upstream Dockerfile
+            (--build-arg VERSION=${KANBOARD_VERSION}), start the single SQLite-backed
+            container with RUN_ID-scoped volumes, wait for /healthcheck.php
+  seed      Populate the deterministic fixture through /jsonrpc.php: 2 projects,
+            4 users with roles, categories/swimlanes/tags, columns, 22 tasks
+            (assignees, due dates, priorities, subtasks, comments, 1 attachment),
+            then pin all timestamps/tokens so reset+seed is reproducible
+  verify    Assert /healthcheck.php 200, ${APP_USER}/${APP_PASSWORD} JSON-RPC auth, the
+            login page, and the seeded fixture counts/names/dates
+  reset     compose down -v + remove this run's data/plugins/certs volumes (image kept)
+  stop      Remove containers (data volumes preserved)
+  logs      Tail app container logs
+  status    Show status, URL and healthcheck
+  help      Show this help message
+
+Options:
+  --run-id <id>   Isolate compose project + volumes + container names. Default: default
+  --port <port>   Host port for HTTP. Default: 18115 (or \$PORT)
+
+Env knobs: PORT, IMAGE_TAG (set by scripts/rl-env), KANBOARD_VERSION, APP_USER, APP_PASSWORD.
+
+Built-in credentials: ${APP_USER} / ${APP_PASSWORD}
+EOF
+}
+
+main() {
+    local cmd="${1:-help}"
+    shift || true
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --run-id) RUN_ID="${2:?--run-id requires a value}"; shift 2 ;;
+            --port) PORT="${2:?--port requires a value}"; shift 2 ;;
+            --help|-h) cmd_help; exit 0 ;;
+            *) echo "Unknown option: $1" >&2; cmd_help; exit 1 ;;
+        esac
+    done
+
+    refresh_names
+
+    case "${cmd}" in
+        deploy) cmd_deploy ;;
+        seed) cmd_seed ;;
+        verify) cmd_verify ;;
+        reset) cmd_reset ;;
+        stop) cmd_stop ;;
+        logs) cmd_logs ;;
+        status) cmd_status ;;
+        help|--help|-h) cmd_help ;;
+        *) echo "Unknown command: ${cmd}" >&2; cmd_help; exit 1 ;;
+    esac
+}
+
+main "$@"
