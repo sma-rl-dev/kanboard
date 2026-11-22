@@ -25,6 +25,10 @@
     "deterministic-state": {
       "status": "present",
       "evidence": "Task/comment/activity dates, project last_modified, date_due, attachment row date and object path, webhook_token/api_token and the bcrypt password hashes are pinned by a PDO pass after the JSON-RPC seed; two reset + deploy + seed cycles produced byte-identical canonical row dumps (sha256 0d8be98da49d23bdfccaba1fe5a716c680ea4ee487f34d9c4d3192e254cce939 over all app table rows), and ./tester-env verify asserts the pinned values."
+    },
+    "offline-sync-comment-term": {
+      "status": "present",
+      "evidence": "The task 'Offline sync conflict resolution' (Mobile App Launch, Backlog, second swimlane Customer-facing, assignee marcus, visible to every seeded user's project access) has exactly two comments, and marcus's comment 'Conflict UI is implemented behind the offline_sync flag; still need merge rules for attachments.' contains the token offline_sync. The token appears in no task title or description anywhere in the fixture, so a title-only search for offline_sync finds nothing while an all-fields search finds exactly this one task."
     }
   }
 }
